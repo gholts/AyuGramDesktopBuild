@@ -89,9 +89,9 @@ jobs:
       key: ${{ steps.key.outputs.key }}
       done: ${{ steps.done.outputs.cache-hit == 'true' || steps.guest.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.UPSTREAM }}
           ref: ${{ needs.check.outputs.sha }}
@@ -105,7 +105,7 @@ jobs:
         run: echo "key=libraries-$XCODE-$HASH" >> "$GITHUB_OUTPUT"
 
       - id: done
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             build/Libraries
@@ -114,7 +114,7 @@ jobs:
           lookup-only: true
 
       - if: steps.done.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             build/Libraries
@@ -131,7 +131,7 @@ jobs:
       - id: guest
         if: steps.done.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
           toolchain-sha256: ${{ env.XCODE_SHA256 }}
           toolchain-extras-sha256: ${{ env.METAL_SHA256 }}
@@ -165,7 +165,7 @@ jobs:
           echo "save=true" >> "$GITHUB_OUTPUT"
 
       - if: always() && steps.result.outputs.save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/save@v6
         with:
           path: |
             build/Libraries
@@ -184,9 +184,9 @@ jobs:
       matrix:
         arch: [arm64, x86_64]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.UPSTREAM }}
           ref: ${{ needs.check.outputs.sha }}
@@ -194,7 +194,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - uses: actions/cache/restore@v6
         with:
           path: |
             build/Libraries
@@ -202,7 +202,7 @@ jobs:
           key: ${{ needs.libraries.outputs.key }}
           fail-on-cache-miss: true
 
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - uses: actions/cache/restore@v6
         with:
           path: build/CompilationCache
           key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -212,7 +212,7 @@ jobs:
 
       - id: guest
         continue-on-error: true
-        uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
           toolchain-sha256: ${{ env.XCODE_SHA256 }}
           toolchain-extras-sha256: ${{ env.METAL_SHA256 }}
@@ -228,7 +228,7 @@ jobs:
           echo "code=$(cat /tmp/idroid-work/root/work/run.rc)" >> "$GITHUB_OUTPUT"
 
       - if: steps.result.outputs.code != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/save@v6
         with:
           path: build/CompilationCache
           key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -237,7 +237,7 @@ jobs:
         run: exit 1
 
       - if: steps.guest.outcome == 'success'
-        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
         with:
           app-name: AyuGram
           bundle-id: one.ayugram.AyuGramDesktop
@@ -257,7 +257,7 @@ jobs:
           zip -qry "$dist/$NAME" AyuGram.app.dSYM
 
       - if: steps.guest.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@v7
         with:
           name: AyuGram-${{ matrix.arch }}
           path: |
@@ -273,7 +273,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
