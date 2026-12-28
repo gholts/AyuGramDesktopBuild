@@ -100,13 +100,6 @@ jobs:
           restore-keys: compile-arm64-
           lookup-only: true
 
-      - uses: actions/cache/restore@v6
-        with:
-          path: build/CompilationCache
-          key: compile-x86_64
-          restore-keys: compile-x86_64-
-          lookup-only: true
-
   libraries:
     needs: check
     if: needs.check.outputs.build == 'true' && needs.check.outputs.libraries != 'true'
@@ -132,6 +125,8 @@ jobs:
 
       - if: steps.done.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - if: steps.done.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
@@ -195,14 +190,10 @@ jobs:
       actions: write
       contents: read
       issues: write
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, x86_64]
-    env:
-      NAME: AyuGram-${{ needs.check.outputs.version }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/checkout@v7
         with:
@@ -221,15 +212,15 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: build/CompilationCache
-          key: compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: compile-${{ matrix.arch }}-
+          key: compile-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compile-arm64-
 
       - id: guest
         continue-on-error: true
         uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
           timeout: "18600"
-          command: /bin/bash /work/workspace/scripts/app.sh ${{ matrix.arch }} ${{ needs.check.outputs.version }}
+          command: /bin/bash /work/workspace/scripts/app.sh ${{ needs.check.outputs.version }}
 
       - id: result
         run: |
@@ -242,12 +233,12 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: build/CompilationCache
-          key: compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: compile-arm64-${{ github.run_id }}-${{ github.run_attempt }}
 
       - id: saved
         if: steps.save.outcome == 'success'
         continue-on-error: true
-        run: bash scripts/prune-caches.sh "compile-${{ matrix.arch }}-" "compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}"
+        run: bash scripts/prune-caches.sh "compile-arm64-" "compile-arm64-${{ github.run_id }}-${{ github.run_attempt }}"
 
       - if: steps.guest.outcome != 'success' && (steps.result.outputs.status != 'timeout' || steps.saved.outcome != 'success')
         run: exit 1
@@ -263,12 +254,12 @@ jobs:
           out-dir: dist
 
       - if: steps.guest.outcome == 'success'
-        run: cd build/AyuGramDesktop/out/Release && zip -qry "$GITHUB_WORKSPACE/dist/$NAME.dSYM.zip" AyuGram.app.dSYM
+        run: cd build/AyuGramDesktop/out/Release && zip -qry "$GITHUB_WORKSPACE/dist/AyuGram-${{ needs.check.outputs.version }}-arm64.dSYM.zip" AyuGram.app.dSYM
 
       - if: steps.guest.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.arch }}-${{ needs.check.outputs.sha }}
+          name: app-${{ needs.check.outputs.sha }}
           path: |
             dist/*.dmg
             dist/*.dSYM.zip
@@ -277,7 +268,7 @@ jobs:
           retention-days: 1
 
       - if: failure() && steps.result.outputs.status != '' && steps.result.outputs.status != 'timeout' && github.event_name == 'schedule'
-        run: bash scripts/report.sh "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.sha }}" "${{ matrix.arch }}"
+        run: bash scripts/report.sh "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.sha }}" app
 
   release:
     needs: [check, app]
@@ -295,18 +286,14 @@ jobs:
       - run: |
           set -euo pipefail
           names=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[].name')
-          for arch in arm64 x86_64; do
-            if ! grep -qxF "$arch-$SHA" <<< "$names"; then
-              echo "::notice::The build ran out of time. The next run continues from the cache."
-              exit 0
-            fi
-          done
-          gh run download "$GITHUB_RUN_ID" --name "arm64-$SHA" --name "x86_64-$SHA" --dir artifacts
-          mkdir dist
-          mv artifacts/*/* dist
+          if ! grep -qxF "app-$SHA" <<< "$names"; then
+            echo "::notice::The build ran out of time. The next run continues from the cache."
+            exit 0
+          fi
+          gh run download "$GITHUB_RUN_ID" --name "app-$SHA" --dir dist
           cd dist
-          [ "$(ls *.dmg | wc -l)" -eq 2 ]
-          [ "$(ls *.dSYM.zip | wc -l)" -eq 2 ]
+          [ "$(ls *.dmg | wc -l)" -eq 1 ]
+          [ "$(ls *.dSYM.zip | wc -l)" -eq 1 ]
           sha256sum -- * > SHA256SUMS
           printf '%s\n' "Built from https://github.com/$UPSTREAM/commit/$SHA" '' \
             'Ad-hoc signed. After copying the app to Applications, run:' '' \
