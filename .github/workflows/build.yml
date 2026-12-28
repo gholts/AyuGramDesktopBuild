@@ -19,79 +19,118 @@ on:
 
 concurrency:
   group: build
-  cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
+  GH_TOKEN: ${{ github.token }}
   UPSTREAM: AyuGram/AyuGramDesktop
-  XCODE: xcode-27.3
-  XCODE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
-  METAL_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+  LIBRARIES: |
+    build/Libraries
+    build/ThirdParty
 
 jobs:
   check:
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: read
       issues: read
-      actions: write
     outputs:
       build: ${{ steps.check.outputs.build }}
       version: ${{ steps.check.outputs.version }}
       sha: ${{ steps.check.outputs.sha }}
+      key: ${{ steps.check.outputs.key }}
+      libraries: ${{ steps.libraries.outputs.cache-hit }}
     steps:
       - id: check
         env:
-          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           REF: ${{ inputs.ref || 'dev' }}
           FORCE: ${{ inputs.force }}
           CLEAN: ${{ inputs.clean }}
         run: |
           set -euo pipefail
+          gh workflow enable build.yml || true
           sha=$(gh api "repos/$UPSTREAM/commits/$REF" --jq .sha)
+          date=$(gh api "repos/$UPSTREAM/commits/$sha" --jq .commit.committer.date)
           version=$(gh api "repos/$UPSTREAM/contents/Telegram/build/version?ref=$sha" -H 'Accept: application/vnd.github.raw' | awk '$1 == "AppVersionStr" { print $2 }')
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          prepare=$(gh api "repos/$UPSTREAM/contents/Telegram/build?ref=$sha" --jq '[.[] | select(.name == "prepare" or .name == "qt_version.py") | .sha] | join("-")')
+          scripts=$(gh api "repos/$GH_REPO/contents?ref=$GITHUB_SHA" --jq '.[] | select(.name == "scripts") | .sha')
           build=true
-          if [ "$FORCE" != true ]; then
-            released=$(gh release list --limit 200 --json tagName --jq "any(.[]; .tagName == \"v$version\")")
-            failed=false
-            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-              failed=$(gh issue list --state all --limit 200 --json title --jq "any(.[]; .title | contains(\"$sha\"))")
-            fi
-            if [ "$released" = true ] || [ "$failed" = true ]; then
+          if [ "$FORCE" != true ] && gh release view "v$version" > /dev/null 2>&1; then
+            build=false
+          fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            settled=$(( $(date +%s) - $(date -d "$date" +%s) > 12 * 3600 ))
+            failed=$(gh issue list --state open --limit 200 --json title --jq "any(.[]; .title | contains(\"$sha\"))")
+            if [ "$settled" = 0 ] || [ "$failed" = true ]; then
               build=false
             fi
+          fi
+          if [ "$CLEAN" = true ]; then
+            gh cache delete --all --succeed-on-no-caches
           fi
           {
             echo "build=$build"
             echo "version=$version"
             echo "sha=$sha"
+            echo "key=libraries-$(echo "$prepare-$scripts" | sha256sum | cut -c 1-16)"
           } >> "$GITHUB_OUTPUT"
-          echo "AyuGram $version ($sha): build=$build" >> "$GITHUB_STEP_SUMMARY"
-          gh workflow enable build.yml || true
-          if [ "$CLEAN" = true ] && [ "$build" = true ]; then
-            gh cache delete --all --succeed-on-no-caches
-          fi
+          echo "AyuGram $version ($sha, $date): build=$build" >> "$GITHUB_STEP_SUMMARY"
+
+      - id: libraries
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.LIBRARIES }}
+          key: ${{ steps.check.outputs.key }}
+          restore-keys: libraries-
+          lookup-only: true
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: build/CompilationCache
+          key: compile-arm64
+          restore-keys: compile-arm64-
+          lookup-only: true
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: build/CompilationCache
+          key: compile-x86_64
+          restore-keys: compile-x86_64-
+          lookup-only: true
 
   libraries:
     needs: check
-    if: needs.check.outputs.build == 'true'
+    if: needs.check.outputs.build == 'true' && needs.check.outputs.libraries != 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
+    permissions:
+      actions: write
+      contents: read
+      issues: write
     strategy:
       max-parallel: 1
       matrix:
         pass: [1, 2, 3, 4]
     outputs:
-      key: ${{ steps.key.outputs.key }}
       done: ${{ steps.done.outputs.cache-hit == 'true' || steps.guest.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@v7
+      - id: done
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.LIBRARIES }}
+          key: ${{ needs.check.outputs.key }}
+          lookup-only: true
 
-      - uses: actions/checkout@v7
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/checkout@v7
+
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.UPSTREAM }}
           ref: ${{ needs.check.outputs.sha }}
@@ -99,31 +138,12 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - id: key
-        env:
-          HASH: ${{ hashFiles('build/AyuGramDesktop/Telegram/build/prepare/**', 'build/AyuGramDesktop/Telegram/build/qt_version.py', 'build/AyuGramDesktop/cmake/external/angle/qt.cmake', 'scripts/patch-prepare.py', 'scripts/prune-stage.sh', 'scripts/tools.*') }}
-        run: echo "key=libraries-$XCODE-$HASH" >> "$GITHUB_OUTPUT"
-
-      - id: done
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            build/Libraries
-            build/ThirdParty
-          key: ${{ steps.key.outputs.key }}
-          lookup-only: true
-
       - if: steps.done.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
-          path: |
-            build/Libraries
-            build/ThirdParty
-          key: partial-${{ steps.key.outputs.key }}
-          restore-keys: |
-            partial-${{ steps.key.outputs.key }}
-            libraries-${{ env.XCODE }}
-            partial-
+          path: ${{ env.LIBRARIES }}
+          key: ${{ needs.check.outputs.key }}
+          restore-keys: libraries-
 
       - if: steps.done.outputs.cache-hit != 'true'
         run: bash scripts/free-disk.sh
@@ -133,56 +153,51 @@ jobs:
         continue-on-error: true
         uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
-          toolchain-sha256: ${{ env.XCODE_SHA256 }}
-          toolchain-extras-sha256: ${{ env.METAL_SHA256 }}
-          timeout: "17400"
+          timeout: "18600"
           command: /bin/bash /work/workspace/scripts/libraries.sh
 
       - id: result
-        if: always() && steps.done.outputs.cache-hit != 'true'
+        if: steps.done.outputs.cache-hit != 'true'
         env:
-          CLEANUP: ${{ steps.guest.outputs.cleanup }}
-          OUTCOME: ${{ steps.guest.outcome }}
+          KEY: ${{ steps.guest.outcome == 'success' && needs.check.outputs.key || format('libraries-partial-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.pass) }}
         run: |
-          set -euo pipefail
-          if [ -n "$CLEANUP" ]; then bash "$CLEANUP"; fi
+          bash scripts/drop-unfinished.sh
           df -h .
-          if [ "$OUTCOME" != success ] && [ ! -f /tmp/idroid-work/root/work/run.log ]; then exit 1; fi
-          if [ -f /tmp/idroid-work/root/work/run.rc ] && [ "$OUTCOME" != success ]; then
-            echo "failed=true" >> "$GITHUB_OUTPUT"
-          fi
-          if [ "$OUTCOME" = success ]; then
-            echo "prefix=" >> "$GITHUB_OUTPUT"
-          else
-            echo "prefix=partial-" >> "$GITHUB_OUTPUT"
-          fi
-          [ -d build/Libraries ] || exit 0
-          du -sh build/Libraries build/ThirdParty
-          bash build/AyuGramDesktop/Telegram/build/prune_libraries.sh build/Libraries local \
-            -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' \
-            -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm /111
-          du -sh build/Libraries
-          echo "save=true" >> "$GITHUB_OUTPUT"
+          du -sh build/Libraries build/ThirdParty || true
+          echo "status=$(cat build/status 2> /dev/null)" >> "$GITHUB_OUTPUT"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
-      - if: always() && steps.result.outputs.save == 'true'
+      - id: save
+        if: steps.result.outputs.status != ''
         uses: actions/cache/save@v6
         with:
-          path: |
-            build/Libraries
-            build/ThirdParty
-          key: ${{ steps.result.outputs.prefix }}${{ steps.key.outputs.key }}${{ steps.result.outputs.prefix && format('-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.pass) }}
+          path: ${{ env.LIBRARIES }}
+          key: ${{ steps.result.outputs.key }}
 
-      - if: always() && steps.result.outputs.failed == 'true'
+      - if: steps.save.outcome == 'success'
+        run: bash scripts/prune-caches.sh libraries- "${{ steps.result.outputs.key }}"
+
+      - if: steps.done.outputs.cache-hit != 'true' && steps.guest.outcome != 'success' && steps.result.outputs.status != 'timeout'
         run: exit 1
+
+      - if: failure() && steps.result.outputs.status != '' && github.event_name == 'schedule'
+        run: bash scripts/report.sh "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.sha }}" libraries
 
   app:
     needs: [check, libraries]
-    if: needs.libraries.outputs.done == 'true'
+    if: "!cancelled() && needs.check.outputs.build == 'true' && (needs.check.outputs.libraries == 'true' || needs.libraries.outputs.done == 'true')"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
+    permissions:
+      actions: write
+      contents: read
+      issues: write
     strategy:
+      fail-fast: false
       matrix:
         arch: [arm64, x86_64]
+    env:
+      NAME: AyuGram-${{ needs.check.outputs.version }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v7
 
@@ -196,17 +211,15 @@ jobs:
 
       - uses: actions/cache/restore@v6
         with:
-          path: |
-            build/Libraries
-            build/ThirdParty
-          key: ${{ needs.libraries.outputs.key }}
+          path: ${{ env.LIBRARIES }}
+          key: ${{ needs.check.outputs.key }}
           fail-on-cache-miss: true
 
       - uses: actions/cache/restore@v6
         with:
           path: build/CompilationCache
-          key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: compile-${{ env.XCODE }}-${{ matrix.arch }}-
+          key: compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compile-${{ matrix.arch }}-
 
       - run: bash scripts/free-disk.sh
 
@@ -214,26 +227,26 @@ jobs:
         continue-on-error: true
         uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
-          toolchain-sha256: ${{ env.XCODE_SHA256 }}
-          toolchain-extras-sha256: ${{ env.METAL_SHA256 }}
-          timeout: "19800"
+          timeout: "18600"
           command: /bin/bash /work/workspace/scripts/app.sh ${{ matrix.arch }} ${{ needs.check.outputs.version }}
 
       - id: result
-        env:
-          CLEANUP: ${{ steps.guest.outputs.cleanup }}
         run: |
-          if [ -n "$CLEANUP" ]; then bash "$CLEANUP"; fi
           df -h .
-          echo "code=$(cat /tmp/idroid-work/root/work/run.rc)" >> "$GITHUB_OUTPUT"
+          du -sh build/CompilationCache || true
+          echo "status=$(cat build/status 2> /dev/null)" >> "$GITHUB_OUTPUT"
 
-      - if: steps.result.outputs.code != ''
+      - id: save
+        if: steps.result.outputs.status != ''
         uses: actions/cache/save@v6
         with:
           path: build/CompilationCache
-          key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - if: steps.guest.outcome != 'success' && steps.result.outputs.code != '124'
+      - if: steps.save.outcome == 'success'
+        run: bash scripts/prune-caches.sh "compile-${{ matrix.arch }}-" "compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}"
+
+      - if: steps.guest.outcome != 'success' && steps.result.outputs.status != 'timeout'
         run: exit 1
 
       - if: steps.guest.outcome == 'success'
@@ -246,20 +259,13 @@ jobs:
           codesign-identity: none
           out-dir: dist
 
-      - name: Archive dSYM
-        if: steps.guest.outcome == 'success'
-        env:
-          NAME: AyuGram-${{ needs.check.outputs.version }}-${{ matrix.arch }}.dSYM.zip
-        run: |
-          set -euo pipefail
-          dist=$PWD/dist
-          cd build/AyuGramDesktop/out/Release
-          zip -qry "$dist/$NAME" AyuGram.app.dSYM
+      - if: steps.guest.outcome == 'success'
+        run: cd build/AyuGramDesktop/out/Release && zip -qry "$GITHUB_WORKSPACE/dist/$NAME.dSYM.zip" AyuGram.app.dSYM
 
       - if: steps.guest.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: AyuGram-${{ matrix.arch }}
+          name: ${{ env.NAME }}
           path: |
             dist/*.dmg
             dist/*.dSYM.zip
@@ -267,58 +273,34 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+      - if: failure() && steps.result.outputs.status != '' && github.event_name == 'schedule'
+        run: bash scripts/report.sh "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.sha }}" "${{ matrix.arch }}"
+
   release:
     needs: [check, app]
+    if: "!cancelled() && needs.app.result == 'success'"
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+      SHA: ${{ needs.check.outputs.sha }}
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.check.outputs.version }}
-          SHA: ${{ needs.check.outputs.sha }}
-        run: |
+      - run: |
           set -euo pipefail
-          shopt -s nullglob
-          files=(dist/*)
-          if [ ${#files[@]} -ne 4 ]; then
-            echo "::warning::Build hit the time limit; the next run continues from the cache"
+          if [ "$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq .total_count)" != 2 ]; then
+            echo "::notice::The build ran out of time. The next run continues from the cache."
             exit 0
           fi
+          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          mkdir dist
+          mv artifacts/*/* dist
           cd dist
           sha256sum -- * > SHA256SUMS
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            gh release upload "v$VERSION" --clobber -- *
-          else
-            gh release create "v$VERSION" --title "AyuGram $VERSION" \
-              --notes "https://github.com/$UPSTREAM/commit/$SHA" -- *
-          fi
-
-  report:
-    needs: [check, libraries, app, release]
-    if: failure() && needs.check.outputs.build == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      issues: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.check.outputs.version }}
-          SHA: ${{ needs.check.outputs.sha }}
-          CLEAN: ${{ inputs.clean }}
-          FORCE: ${{ inputs.force || false }}
-          COMPILED: ${{ needs.libraries.result == 'failure' || needs.app.result == 'failure' }}
-        run: |
-          if [ "$CLEAN" != true ] && [ "$COMPILED" = true ]; then
-            gh workflow run build.yml -f ref="$SHA" -f force="$FORCE" -f clean=true
-          else
-            gh issue create --title "Build failed: $VERSION ($SHA)" --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          fi
+          printf '%s\n' "Built from https://github.com/$UPSTREAM/commit/$SHA" '' \
+            'Ad-hoc signed. After copying the app to Applications, run:' '' \
+            '    xattr -dr com.apple.quarantine /Applications/AyuGram.app' > ../notes
+          gh release delete "v$VERSION" --yes --cleanup-tag 2> /dev/null || true
+          gh release create "v$VERSION" --title "AyuGram $VERSION" --notes-file ../notes -- *
