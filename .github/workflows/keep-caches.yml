@@ -1,0 +1,36 @@
+name: Keep caches
+
+on:
+  schedule:
+    - cron: "41 3 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XCODE: xcode-27.3
+
+jobs:
+  keep:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - prefix: libraries
+            path: |
+              build/Libraries
+              build/ThirdParty
+          - prefix: compile
+            suffix: -arm64
+            path: build/CompilationCache
+          - prefix: compile
+            suffix: -x86_64
+            path: build/CompilationCache
+    steps:
+      - uses: actions/cache/restore@v6
+        with:
+          path: ${{ matrix.path }}
+          key: ${{ matrix.prefix }}-${{ env.XCODE }}${{ matrix.suffix }}-
+          restore-keys: ${{ matrix.prefix }}-${{ env.XCODE }}${{ matrix.suffix }}-

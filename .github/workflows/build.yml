@@ -185,6 +185,12 @@ jobs:
           key: ${{ needs.libraries.outputs.key }}
           fail-on-cache-miss: true
 
+      - uses: actions/cache/restore@v6
+        with:
+          path: build/CompilationCache
+          key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compile-${{ env.XCODE }}-${{ matrix.arch }}-
+
       - id: guest
         uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
         with:
@@ -195,6 +201,12 @@ jobs:
         env:
           CLEANUP: ${{ steps.guest.outputs.cleanup }}
         run: bash "$CLEANUP"
+
+      - if: always() && steps.guest.outcome != 'skipped' && hashFiles('build/CompilationCache/**') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: build/CompilationCache
+          key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
         with:
