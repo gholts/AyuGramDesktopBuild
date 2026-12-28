@@ -11,7 +11,7 @@ python3 configure.py \
   -D CMAKE_OSX_ARCHITECTURES=arm64 \
   -D DESKTOP_APP_MAC_ARCH=arm64 \
   -D CMAKE_C_FLAGS=-g -D CMAKE_CXX_FLAGS=-g -D CMAKE_OBJC_FLAGS=-g -D CMAKE_OBJCXX_FLAGS=-g \
-  -D CMAKE_XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
+  -D CMAKE_XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT=dwarf \
   -D CMAKE_XCODE_ATTRIBUTE_CLANG_DEBUG_INFORMATION_LEVEL=line-tables-only \
   -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_ENABLE_CACHING=YES \
@@ -22,6 +22,8 @@ python3 /work/workspace/scripts/run-limited.py 17400 cmake --build ../out --conf
 
 cd ../out/Release
 binary=AyuGram.app/Contents/MacOS/AyuGram
+mv /work/workspace/build/Libraries /work/workspace/build/Libraries.unused
+xcrun dsymutil "$binary" -o AyuGram.app.dSYM
 [ "$(lipo -archs "$binary")" = arm64 ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' AyuGram.app/Contents/Info.plist)" = "$version" ]
 uuid=$(xcrun dwarfdump --uuid "$binary" | awk '{ print $2 }')
