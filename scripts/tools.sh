@@ -36,3 +36,4 @@ if [ ! -f "$bin/.ready" ]; then
 fi
 
 export PATH=$bin:$PATH
+echo started > "$root/status"

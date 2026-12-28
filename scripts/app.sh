@@ -30,5 +30,6 @@ binary=AyuGram.app/Contents/MacOS/AyuGram
 uuid=$(xcrun dwarfdump --uuid "$binary" | awk '{ print $2 }')
 [ -n "$uuid" ]
 xcrun dwarfdump --uuid AyuGram.app.dSYM | grep -F "$uuid"
+xcrun dwarfdump --lookup "0x$(nm "$binary" | awk '$3 == "_main" { print $1 }')" AyuGram.app.dSYM | grep -F 'Line info'
 strip -Sx "$binary"
 python3 ../../Telegram/build/sign_mac.py --identity - --entitlements ../../Telegram/Telegram/Telegram.entitlements AyuGram.app

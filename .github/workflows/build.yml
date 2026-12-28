@@ -2,7 +2,7 @@ name: Build AyuGram
 
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 */3 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -59,25 +59,29 @@ jobs:
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
           prepare=$(gh api "repos/$UPSTREAM/contents/Telegram/build?ref=$sha" --jq '[.[] | select(.name == "prepare" or .name == "qt_version.py") | .sha] | join("-")')
           scripts=$(gh api "repos/$GH_REPO/contents/scripts?ref=$GITHUB_SHA" --jq '[.[] | select(.name | test("prepare|prune-stage|tools")) | .sha] | join("-")')
+          read -r cmake_url cmake_sha < <(gh api "repos/$UPSTREAM/contents/cmake?ref=$sha" --jq '.submodule_git_url + " " + .sha')
+          cmake_repo=${cmake_url#https://github.com/}
+          angle=$(gh api "repos/${cmake_repo%.git}/contents/external/angle/qt.cmake?ref=$cmake_sha" --jq .sha || true)
+          released=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq "any(.[]; .ref == \"refs/tags/v$version\")")
           build=true
-          if [ "$FORCE" != true ] && gh release view "v$version" > /dev/null 2>&1; then
+          if [ "$FORCE" != true ] && [ "$released" = true ]; then
             build=false
           fi
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            settled=$(( $(date +%s) - $(date -d "$date" +%s) > 12 * 3600 ))
-            failed=$(gh issue list --state open --limit 200 --json title --jq "any(.[]; .title | contains(\"$sha\"))")
+            settled=$(( $(date +%s) - $(date -d "$date" +%s) > 6 * 3600 ))
+            failed=$(gh issue list --state open --limit 200 --json title,author --jq "any(.[]; .author.is_bot and (.title | contains(\"$sha\")))")
             if [ "$settled" = 0 ] || [ "$failed" = true ]; then
               build=false
             fi
           fi
-          if [ "$CLEAN" = true ]; then
+          if [ "$CLEAN" = true ] && [ "$build" = true ]; then
             gh cache delete --all --succeed-on-no-caches
           fi
           {
             echo "build=$build"
             echo "version=$version"
             echo "sha=$sha"
-            echo "key=libraries-$(echo "$prepare-$scripts" | sha256sum | cut -c 1-16)"
+            echo "key=libraries-$(echo "$prepare-$scripts-$angle" | sha256sum | cut -c 1-16)"
           } >> "$GITHUB_OUTPUT"
           echo "AyuGram $version ($sha, $date): build=$build" >> "$GITHUB_STEP_SUMMARY"
 
@@ -117,7 +121,7 @@ jobs:
       matrix:
         pass: [1, 2, 3, 4]
     outputs:
-      done: ${{ steps.done.outputs.cache-hit == 'true' || steps.guest.outcome == 'success' }}
+      done: ${{ steps.done.outputs.cache-hit == 'true' || steps.guest.outcome == 'success' && steps.saved.outcome == 'success' }}
     steps:
       - id: done
         uses: actions/cache/restore@v6
@@ -171,13 +175,15 @@ jobs:
           path: ${{ env.LIBRARIES }}
           key: ${{ steps.result.outputs.key }}
 
-      - if: steps.save.outcome == 'success'
+      - id: saved
+        if: steps.save.outcome == 'success'
+        continue-on-error: true
         run: bash scripts/prune-caches.sh libraries- "${{ steps.result.outputs.key }}"
 
-      - if: steps.done.outputs.cache-hit != 'true' && steps.guest.outcome != 'success' && steps.result.outputs.status != 'timeout'
+      - if: steps.done.outputs.cache-hit != 'true' && (steps.saved.outcome != 'success' || steps.guest.outcome != 'success' && steps.result.outputs.status != 'timeout')
         run: exit 1
 
-      - if: failure() && steps.result.outputs.status != '' && github.event_name == 'schedule'
+      - if: failure() && steps.guest.outcome == 'failure' && steps.result.outputs.status != '' && steps.result.outputs.status != 'timeout' && github.event_name == 'schedule'
         run: bash scripts/report.sh "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.sha }}" libraries
 
   app:
@@ -238,10 +244,12 @@ jobs:
           path: build/CompilationCache
           key: compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - if: steps.save.outcome == 'success'
+      - id: saved
+        if: steps.save.outcome == 'success'
+        continue-on-error: true
         run: bash scripts/prune-caches.sh "compile-${{ matrix.arch }}-" "compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
-      - if: steps.guest.outcome != 'success' && steps.result.outputs.status != 'timeout'
+      - if: steps.guest.outcome != 'success' && (steps.result.outputs.status != 'timeout' || steps.saved.outcome != 'success')
         run: exit 1
 
       - if: steps.guest.outcome == 'success'
@@ -260,7 +268,7 @@ jobs:
       - if: steps.guest.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.NAME }}
+          name: ${{ matrix.arch }}-${{ needs.check.outputs.sha }}
           path: |
             dist/*.dmg
             dist/*.dSYM.zip
@@ -268,7 +276,7 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-      - if: failure() && steps.result.outputs.status != '' && github.event_name == 'schedule'
+      - if: failure() && steps.result.outputs.status != '' && steps.result.outputs.status != 'timeout' && github.event_name == 'schedule'
         run: bash scripts/report.sh "${{ needs.check.outputs.version }}" "${{ needs.check.outputs.sha }}" "${{ matrix.arch }}"
 
   release:
@@ -282,20 +290,28 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.check.outputs.version }}
       SHA: ${{ needs.check.outputs.sha }}
+      FORCE: ${{ inputs.force }}
     steps:
       - run: |
           set -euo pipefail
-          if [ "$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq .total_count)" != 2 ]; then
-            echo "::notice::The build ran out of time. The next run continues from the cache."
-            exit 0
-          fi
-          gh run download "$GITHUB_RUN_ID" --dir artifacts
+          names=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[].name')
+          for arch in arm64 x86_64; do
+            if ! grep -qxF "$arch-$SHA" <<< "$names"; then
+              echo "::notice::The build ran out of time. The next run continues from the cache."
+              exit 0
+            fi
+          done
+          gh run download "$GITHUB_RUN_ID" --name "arm64-$SHA" --name "x86_64-$SHA" --dir artifacts
           mkdir dist
           mv artifacts/*/* dist
           cd dist
+          [ "$(ls *.dmg | wc -l)" -eq 2 ]
+          [ "$(ls *.dSYM.zip | wc -l)" -eq 2 ]
           sha256sum -- * > SHA256SUMS
           printf '%s\n' "Built from https://github.com/$UPSTREAM/commit/$SHA" '' \
             'Ad-hoc signed. After copying the app to Applications, run:' '' \
             '    xattr -dr com.apple.quarantine /Applications/AyuGram.app' > ../notes
-          gh release delete "v$VERSION" --yes --cleanup-tag 2> /dev/null || true
+          if [ "$FORCE" = true ]; then
+            gh release delete "v$VERSION" --yes --cleanup-tag 2> /dev/null || true
+          fi
           gh release create "v$VERSION" --title "AyuGram $VERSION" --notes-file ../notes -- *
