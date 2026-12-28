@@ -18,6 +18,7 @@ python3 configure.py \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_CAS_PATH=/work/workspace/build/CompilationCache \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_LIMIT_SIZE=6G
 
+export LLVM_CAS_MAX_MAPPING_SIZE=8589934592
 python3 /work/workspace/scripts/run-limited.py 17400 cmake --build ../out --config Release --target Telegram --parallel
 
 cd ../out/Release
