@@ -58,7 +58,7 @@ jobs:
           version=$(gh api "repos/$UPSTREAM/contents/Telegram/build/version?ref=$sha" -H 'Accept: application/vnd.github.raw' | awk '$1 == "AppVersionStr" { print $2 }')
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
           prepare=$(gh api "repos/$UPSTREAM/contents/Telegram/build?ref=$sha" --jq '[.[] | select(.name == "prepare" or .name == "qt_version.py") | .sha] | join("-")')
-          scripts=$(gh api "repos/$GH_REPO/contents?ref=$GITHUB_SHA" --jq '.[] | select(.name == "scripts") | .sha')
+          scripts=$(gh api "repos/$GH_REPO/contents/scripts?ref=$GITHUB_SHA" --jq '[.[] | select(.name | test("prepare|prune-stage|tools")) | .sha] | join("-")')
           build=true
           if [ "$FORCE" != true ] && gh release view "v$version" > /dev/null 2>&1; then
             build=false
@@ -145,9 +145,6 @@ jobs:
           key: ${{ needs.check.outputs.key }}
           restore-keys: libraries-
 
-      - if: steps.done.outputs.cache-hit != 'true'
-        run: bash scripts/free-disk.sh
-
       - id: guest
         if: steps.done.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -220,8 +217,6 @@ jobs:
           path: build/CompilationCache
           key: compile-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: compile-${{ matrix.arch }}-
-
-      - run: bash scripts/free-disk.sh
 
       - id: guest
         continue-on-error: true
