@@ -16,20 +16,16 @@ python3 configure.py \
   -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_ENABLE_CACHING=YES \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_CAS_PATH=/work/workspace/build/CompilationCache \
-  -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_LIMIT_SIZE=6G
+  -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_LIMIT_SIZE=100G
 
 export LLVM_CAS_MAX_MAPPING_SIZE=8589934592
 python3 /work/workspace/scripts/run-limited.py 17400 cmake --build ../out --config Release --target Telegram --parallel
 
 cd ../out/Release
 binary=AyuGram.app/Contents/MacOS/AyuGram
-mv /work/workspace/build/Libraries /work/workspace/build/Libraries.unused
-xcrun dsymutil "$binary" -o AyuGram.app.dSYM
 [ "$(lipo -archs "$binary")" = arm64 ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' AyuGram.app/Contents/Info.plist)" = "$version" ]
-uuid=$(xcrun dwarfdump --uuid "$binary" | awk '{ print $2 }')
-[ -n "$uuid" ]
-xcrun dwarfdump --uuid AyuGram.app.dSYM | grep -F "$uuid"
-xcrun dwarfdump --lookup "0x$(nm "$binary" | awk '$3 == "_main" { print $1 }')" AyuGram.app.dSYM | grep -F 'Line info'
+mkdir -p unstripped
+cp "$binary" unstripped/AyuGram
 strip -Sx "$binary"
 python3 ../../Telegram/build/sign_mac.py --identity - --entitlements ../../Telegram/Telegram/Telegram.entitlements AyuGram.app

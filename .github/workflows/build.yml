@@ -225,7 +225,12 @@ jobs:
       - id: result
         run: |
           df -h .
-          du -sh build/CompilationCache || true
+          size=$(du -sm build/CompilationCache 2> /dev/null | cut -f 1)
+          echo "Compile cache: ${size:-0} MB"
+          if [ "${size:-0}" -gt 9000 ]; then
+            sudo rm -rf build/CompilationCache
+            gh cache list --ref "$GITHUB_REF" --json id,key --jq '.[] | select(.key | startswith("compile-")) | .id' | xargs -r -n 1 gh cache delete
+          fi
           echo "status=$(cat build/status 2> /dev/null)" >> "$GITHUB_OUTPUT"
 
       - id: save
@@ -244,6 +249,9 @@ jobs:
         run: exit 1
 
       - if: steps.guest.outcome == 'success'
+        run: bash scripts/dsym.sh
+
+      - if: steps.guest.outcome == 'success'
         uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
         with:
           app-name: AyuGram
@@ -254,7 +262,7 @@ jobs:
           out-dir: dist
 
       - if: steps.guest.outcome == 'success'
-        run: cd build/AyuGramDesktop/out/Release && zip -qry "$GITHUB_WORKSPACE/dist/AyuGram-${{ needs.check.outputs.version }}-arm64.dSYM.zip" AyuGram.app.dSYM
+        run: cd build && zip -qry "$GITHUB_WORKSPACE/dist/AyuGram-${{ needs.check.outputs.version }}-arm64.dSYM.zip" AyuGram.app.dSYM
 
       - if: steps.guest.outcome == 'success'
         uses: actions/upload-artifact@v7
