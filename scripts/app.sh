@@ -2,6 +2,7 @@ set -euo pipefail
 . /work/workspace/scripts/tools.sh
 
 arch=$1
+version=$2
 archs=$arch
 [ "$arch" = arm64 ] || archs="x86_64;arm64"
 
@@ -20,9 +21,14 @@ python3 configure.py \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_CAS_PATH=/work/workspace/build/CompilationCache \
   -D CMAKE_XCODE_ATTRIBUTE_COMPILATION_CACHE_LIMIT_SIZE=6G
 
-cmake --build ../out --config Release --target Telegram --parallel
+python3 /work/workspace/scripts/run-limited.py 18000 cmake --build ../out --config Release --target Telegram --parallel
 
 cd ../out/Release
-xcrun dwarfdump --uuid AyuGram.app/Contents/MacOS/AyuGram AyuGram.app.dSYM
-strip -Sx AyuGram.app/Contents/MacOS/AyuGram
+binary=AyuGram.app/Contents/MacOS/AyuGram
+[ "$(lipo -archs "$binary")" = "$arch" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' AyuGram.app/Contents/Info.plist)" = "$version" ]
+uuid=$(xcrun dwarfdump --uuid "$binary" | awk '{ print $2 }')
+[ -n "$uuid" ]
+xcrun dwarfdump --uuid AyuGram.app.dSYM | grep -F "$uuid"
+strip -Sx "$binary"
 python3 ../../Telegram/build/sign_mac.py --identity - --entitlements ../../Telegram/Telegram/Telegram.entitlements AyuGram.app

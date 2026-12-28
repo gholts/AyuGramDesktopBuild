@@ -12,6 +12,10 @@ on:
         description: Build even if this version is already released
         type: boolean
         default: false
+      clean:
+        description: Delete all caches and build from scratch
+        type: boolean
+        default: false
 
 concurrency:
   group: build
@@ -23,6 +27,8 @@ permissions:
 env:
   UPSTREAM: AyuGram/AyuGramDesktop
   XCODE: xcode-27.3
+  XCODE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+  METAL_SHA256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
 
 jobs:
   check:
@@ -42,6 +48,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REF: ${{ inputs.ref || 'dev' }}
           FORCE: ${{ inputs.force }}
+          CLEAN: ${{ inputs.clean }}
         run: |
           set -euo pipefail
           sha=$(gh api "repos/$UPSTREAM/commits/$REF" --jq .sha)
@@ -65,6 +72,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "AyuGram $version ($sha): build=$build" >> "$GITHUB_STEP_SUMMARY"
           gh workflow enable build.yml || true
+          if [ "$CLEAN" = true ] && [ "$build" = true ]; then
+            gh cache delete --all --succeed-on-no-caches
+          fi
 
   libraries:
     needs: check
@@ -77,10 +87,11 @@ jobs:
         pass: [1, 2, 3, 4]
     outputs:
       key: ${{ steps.key.outputs.key }}
+      done: ${{ steps.done.outputs.cache-hit == 'true' || steps.guest.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ env.UPSTREAM }}
           ref: ${{ needs.check.outputs.sha }}
@@ -90,11 +101,11 @@ jobs:
 
       - id: key
         env:
-          HASH: ${{ hashFiles('build/AyuGramDesktop/Telegram/build/prepare/**', 'build/AyuGramDesktop/Telegram/build/qt_version.py', 'build/AyuGramDesktop/cmake/external/angle/qt.cmake') }}
+          HASH: ${{ hashFiles('build/AyuGramDesktop/Telegram/build/prepare/**', 'build/AyuGramDesktop/Telegram/build/qt_version.py', 'build/AyuGramDesktop/cmake/external/angle/qt.cmake', 'scripts/patch-prepare.py', 'scripts/prune-stage.sh', 'scripts/tools.*') }}
         run: echo "key=libraries-$XCODE-$HASH" >> "$GITHUB_OUTPUT"
 
       - id: done
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             build/Libraries
@@ -103,7 +114,7 @@ jobs:
           lookup-only: true
 
       - if: steps.done.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             build/Libraries
@@ -114,11 +125,16 @@ jobs:
             libraries-${{ env.XCODE }}
             partial-
 
+      - if: steps.done.outputs.cache-hit != 'true'
+        run: bash scripts/free-disk.sh
+
       - id: guest
         if: steps.done.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
         with:
+          toolchain-sha256: ${{ env.XCODE_SHA256 }}
+          toolchain-extras-sha256: ${{ env.METAL_SHA256 }}
           timeout: "17400"
           command: /bin/bash /work/workspace/scripts/libraries.sh
 
@@ -149,7 +165,7 @@ jobs:
           echo "save=true" >> "$GITHUB_OUTPUT"
 
       - if: always() && steps.result.outputs.save == 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             build/Libraries
@@ -161,15 +177,16 @@ jobs:
 
   app:
     needs: [check, libraries]
+    if: needs.libraries.outputs.done == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     strategy:
       matrix:
         arch: [arm64, x86_64]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ env.UPSTREAM }}
           ref: ${{ needs.check.outputs.sha }}
@@ -177,7 +194,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             build/Libraries
@@ -185,30 +202,42 @@ jobs:
           key: ${{ needs.libraries.outputs.key }}
           fail-on-cache-miss: true
 
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: build/CompilationCache
           key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: compile-${{ env.XCODE }}-${{ matrix.arch }}-
 
+      - run: bash scripts/free-disk.sh
+
       - id: guest
+        continue-on-error: true
         uses: owngoal-dev/xcodebuild-linux-action-arm64@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
         with:
+          toolchain-sha256: ${{ env.XCODE_SHA256 }}
+          toolchain-extras-sha256: ${{ env.METAL_SHA256 }}
           timeout: "19800"
-          command: /bin/bash /work/workspace/scripts/app.sh ${{ matrix.arch }}
+          command: /bin/bash /work/workspace/scripts/app.sh ${{ matrix.arch }} ${{ needs.check.outputs.version }}
 
-      - if: always() && steps.guest.outputs.cleanup != ''
+      - id: result
         env:
           CLEANUP: ${{ steps.guest.outputs.cleanup }}
-        run: bash "$CLEANUP"
+        run: |
+          if [ -n "$CLEANUP" ]; then bash "$CLEANUP"; fi
+          df -h .
+          echo "code=$(cat /tmp/idroid-work/root/work/run.rc)" >> "$GITHUB_OUTPUT"
 
-      - if: always() && steps.guest.outcome != 'skipped' && hashFiles('build/CompilationCache/**') != ''
-        uses: actions/cache/save@v6
+      - if: steps.result.outputs.code != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: build/CompilationCache
           key: compile-${{ env.XCODE }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
+      - if: steps.guest.outcome != 'success' && steps.result.outputs.code != '124'
+        run: exit 1
+
+      - if: steps.guest.outcome == 'success'
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@06cedbf79494d5093870bc0a1c5e0f9b0b9dceef # v1
         with:
           app-name: AyuGram
           bundle-id: one.ayugram.AyuGramDesktop
@@ -218,6 +247,7 @@ jobs:
           out-dir: dist
 
       - name: Archive dSYM
+        if: steps.guest.outcome == 'success'
         env:
           NAME: AyuGram-${{ needs.check.outputs.version }}-${{ matrix.arch }}.dSYM.zip
         run: |
@@ -226,7 +256,8 @@ jobs:
           cd build/AyuGramDesktop/out/Release
           zip -qry "$dist/$NAME" AyuGram.app.dSYM
 
-      - uses: actions/upload-artifact@v7
+      - if: steps.guest.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: AyuGram-${{ matrix.arch }}
           path: |
@@ -242,7 +273,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
@@ -254,6 +285,12 @@ jobs:
           SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*)
+          if [ ${#files[@]} -ne 4 ]; then
+            echo "::warning::Build hit the time limit; the next run continues from the cache"
+            exit 0
+          fi
           cd dist
           sha256sum -- * > SHA256SUMS
           if gh release view "v$VERSION" >/dev/null 2>&1; then
@@ -265,9 +302,10 @@ jobs:
 
   report:
     needs: [check, libraries, app, release]
-    if: failure() && github.event_name == 'schedule'
+    if: failure() && needs.check.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       issues: write
     steps:
       - env:
@@ -275,5 +313,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.check.outputs.version }}
           SHA: ${{ needs.check.outputs.sha }}
+          CLEAN: ${{ inputs.clean }}
+          FORCE: ${{ inputs.force || false }}
+          COMPILED: ${{ needs.libraries.result == 'failure' || needs.app.result == 'failure' }}
         run: |
-          gh issue create --title "Build failed: $VERSION ($SHA)" --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$CLEAN" != true ] && [ "$COMPILED" = true ]; then
+            gh workflow run build.yml -f ref="$SHA" -f force="$FORCE" -f clean=true
+          else
+            gh issue create --title "Build failed: $VERSION ($SHA)" --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
