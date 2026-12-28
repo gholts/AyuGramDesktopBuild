@@ -252,25 +252,18 @@ jobs:
         run: bash scripts/dsym.sh
 
       - if: steps.guest.outcome == 'success'
-        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
-        with:
-          app-name: AyuGram
-          bundle-id: one.ayugram.AyuGramDesktop
-          version: ${{ needs.check.outputs.version }}
-          app-bundle: build/AyuGramDesktop/out/Release/AyuGram.app
-          codesign-identity: none
-          out-dir: dist
-
-      - if: steps.guest.outcome == 'success'
-        run: cd build && zip -qry "$GITHUB_WORKSPACE/dist/AyuGram-${{ needs.check.outputs.version }}-arm64.dSYM.zip" AyuGram.app.dSYM
+        env:
+          NAME: AyuGram-${{ needs.check.outputs.version }}-arm64
+        run: |
+          mkdir dist
+          (cd build/AyuGramDesktop/out/Release && zip -qry "$GITHUB_WORKSPACE/dist/$NAME.zip" AyuGram.app)
+          (cd build && zip -qry "$GITHUB_WORKSPACE/dist/$NAME.dSYM.zip" AyuGram.app.dSYM)
 
       - if: steps.guest.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: app-${{ needs.check.outputs.sha }}
-          path: |
-            dist/*.dmg
-            dist/*.dSYM.zip
+          path: dist/*.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -300,7 +293,7 @@ jobs:
           fi
           gh run download "$GITHUB_RUN_ID" --name "app-$SHA" --dir dist
           cd dist
-          [ "$(ls *.dmg | wc -l)" -eq 1 ]
+          [ "$(ls *.zip | wc -l)" -eq 2 ]
           [ "$(ls *.dSYM.zip | wc -l)" -eq 1 ]
           sha256sum -- * > SHA256SUMS
           printf '%s\n' "Built from https://github.com/$UPSTREAM/commit/$SHA" '' \
